@@ -5876,6 +5876,28 @@ class DiscordAdapter(BasePlatformAdapter):
 
         return keys
 
+    def _discord_thread_free_response_channels(self) -> set:
+        """Return free-response channel IDs that should still auto-thread.
+
+        ``free_response_channels`` controls whether Hermes may answer without a
+        mention. Historically the Discord adapter treated every free-response
+        channel as an inline chat lane and skipped auto-threading, which breaks
+        thread-first workspaces that intentionally set free response globally.
+
+        ``thread_free_response_channels`` lets those workspaces keep the
+        no-mention behavior while still creating a thread for top-level channel
+        messages. A single ``"*"`` means every free-response channel threads.
+        """
+        raw = self.config.extra.get("thread_free_response_channels")
+        if raw is None:
+            raw = os.getenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", "")
+        if isinstance(raw, list):
+            return {str(part).strip() for part in raw if str(part).strip()}
+        s = str(raw).strip() if raw is not None else ""
+        if s:
+            return {part.strip() for part in s.split(",") if part.strip()}
+        return set()
+
     def _discord_thread_require_mention(self) -> bool:
         """Return whether thread participation requires @mention to follow up.
 
@@ -7179,6 +7201,7 @@ class DiscordAdapter(BasePlatformAdapter):
                 return False
 
             free_channels = self._discord_free_response_channels()
+            thread_free_channels = self._discord_thread_free_response_channels()
 
             require_mention = self._discord_require_mention()
             # Voice-linked text channels act as free-response while voice is active.
@@ -7190,6 +7213,10 @@ class DiscordAdapter(BasePlatformAdapter):
                 "*" in free_channels
                 or bool(channel_keys & free_channels)
                 or is_voice_linked_channel
+            )
+            is_thread_free_channel = (
+                "*" in thread_free_channels
+                or bool(channel_keys & thread_free_channels)
             )
 
             # Skip the mention check if the message is in a thread where
@@ -7214,7 +7241,9 @@ class DiscordAdapter(BasePlatformAdapter):
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels_raw = os.getenv("DISCORD_NO_THREAD_CHANNELS", "")
             no_thread_channels = {ch.strip() for ch in no_thread_channels_raw.split(",") if ch.strip()}
-            skip_thread = bool(channel_keys & no_thread_channels) or is_free_channel
+            skip_thread = bool(channel_keys & no_thread_channels) or (
+                is_free_channel and not is_thread_free_channel
+            )
             auto_thread = os.getenv("DISCORD_AUTO_THREAD", "true").lower() in {"true", "1", "yes"}
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
             if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
@@ -9400,6 +9429,11 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         if isinstance(frc, list):
             frc = ",".join(str(v) for v in frc)
         os.environ["DISCORD_FREE_RESPONSE_CHANNELS"] = str(frc)
+    tfrc = discord_cfg.get("thread_free_response_channels")
+    if tfrc is not None and not os.getenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS"):
+        if isinstance(tfrc, list):
+            tfrc = ",".join(str(v) for v in tfrc)
+        os.environ["DISCORD_THREAD_FREE_RESPONSE_CHANNELS"] = str(tfrc)
     if "auto_thread" in discord_cfg and not os.getenv("DISCORD_AUTO_THREAD"):
         os.environ["DISCORD_AUTO_THREAD"] = str(discord_cfg["auto_thread"]).lower()
     if "reactions" in discord_cfg and not os.getenv("DISCORD_REACTIONS"):
