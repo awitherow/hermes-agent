@@ -109,6 +109,7 @@ def adapter(monkeypatch):
         "DISCORD_REQUIRE_MENTION",
         "DISCORD_THREAD_REQUIRE_MENTION",
         "DISCORD_FREE_RESPONSE_CHANNELS",
+        "DISCORD_THREAD_FREE_RESPONSE_CHANNELS",
         "DISCORD_AUTO_THREAD",
         "DISCORD_NO_THREAD_CHANNELS",
         "DISCORD_ALLOWED_CHANNELS",
@@ -454,10 +455,11 @@ async def test_discord_auto_thread_enabled_by_default(adapter, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_discord_reply_message_skips_auto_thread(adapter, monkeypatch):
-    """Quote-replies should stay in-channel instead of trying to create a thread."""
+    """Quote-replies stay inline in regular free-response lanes."""
     monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
     monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "123")
+    monkeypatch.delenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", raising=False)
 
     adapter._auto_create_thread = AsyncMock()
 
@@ -543,6 +545,56 @@ async def test_discord_no_thread_matches_channel_name(adapter, monkeypatch):
     adapter.handle_message.assert_awaited_once()
     event = adapter.handle_message.await_args.args[0]
     assert event.source.chat_type == "group"
+
+
+@pytest.mark.asyncio
+async def test_thread_first_free_response_reply_message_auto_threads(adapter, monkeypatch):
+    """Thread-first wildcard mode treats parent-channel replies as new work threads."""
+    monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "*")
+    monkeypatch.setenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", "*")
+
+    parent = FakeTextChannel(channel_id=123)
+    fake_thread = FakeThread(channel_id=999, name="reply thread", parent=parent)
+    adapter._auto_create_thread = AsyncMock(return_value=fake_thread)
+
+    message = make_message(
+        channel=parent,
+        content="reply should still become its own thread",
+        msg_type=discord_platform.discord.MessageType.reply,
+    )
+
+    await adapter._handle_message(message)
+
+    adapter._auto_create_thread.assert_awaited_once()
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert event.text == "reply should still become its own thread"
+    assert event.source.chat_id == "999"
+    assert event.source.chat_type == "thread"
+    assert event.source.parent_chat_id == "123"
+
+
+@pytest.mark.asyncio
+async def test_thread_first_free_response_does_not_fall_back_inline_when_thread_create_fails(adapter, monkeypatch):
+    """Thread-first wildcard mode refuses inline parent-channel handling on thread create failure."""
+    monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "*")
+    monkeypatch.setenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", "*")
+
+    adapter._auto_create_thread = AsyncMock(return_value=None)
+
+    message = make_message(
+        channel=FakeTextChannel(channel_id=123),
+        content="must not leak inline if thread create fails",
+    )
+
+    await adapter._handle_message(message)
+
+    adapter._auto_create_thread.assert_awaited_once()
+    adapter.handle_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -656,17 +708,15 @@ async def test_discord_voice_linked_channel_skips_mention_requirement_and_auto_t
 
 @pytest.mark.asyncio
 async def test_discord_free_response_channel_skips_auto_thread(adapter, monkeypatch):
-    """Free-response channels should reply inline, never spawn a new thread.
+    """Free-response channels still reply inline unless explicitly opted into threading.
 
-    Without this, every message in a free-response channel would auto-create
-    a fresh thread (since the channel bypasses the @mention gate, every
-    message looks like a fresh trigger).  That turns a "lightweight chat"
-    channel into a thread-spawning machine — see the docs at
-    website/docs/user-guide/messaging/discord.md which already describe
-    this as the intended behavior.
+    ``free_response_channels`` only controls the mention gate. Workspaces that
+    want thread-first behavior for free-response channels must set
+    ``thread_free_response_channels``.
     """
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
     monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "789")
+    monkeypatch.delenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", raising=False)
     monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)  # default true
 
     adapter._auto_create_thread = AsyncMock()
@@ -683,6 +733,35 @@ async def test_discord_free_response_channel_skips_auto_thread(adapter, monkeypa
     event = adapter.handle_message.await_args.args[0]
     assert event.text == "casual chat in free-response channel"
     assert event.source.chat_type == "group"
+
+
+@pytest.mark.asyncio
+async def test_discord_thread_free_response_wildcard_auto_threads(adapter, monkeypatch):
+    """Austin-style thread-first workspaces can thread every free-response channel."""
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "*")
+    monkeypatch.setenv("DISCORD_THREAD_FREE_RESPONSE_CHANNELS", "*")
+    monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)  # default true
+
+    parent = FakeTextChannel(channel_id=789)
+    fake_thread = FakeThread(channel_id=999, name="auto-thread", parent=parent)
+    adapter._auto_create_thread = AsyncMock(return_value=fake_thread)
+
+    message = make_message(
+        channel=parent,
+        content="top-level work item in any channel",
+    )
+
+    await adapter._handle_message(message)
+
+    adapter._auto_create_thread.assert_awaited_once()
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert event.text == "top-level work item in any channel"
+    assert event.source.chat_type == "thread"
+    assert event.source.chat_id == "999"
+    assert event.source.thread_id == "999"
+    assert event.source.parent_chat_id == "789"
 
 
 @pytest.mark.asyncio
@@ -1511,4 +1590,3 @@ async def test_discord_non_reply_free_channel_skips_backfill(adapter, monkeypatc
     await adapter._handle_message(message)
 
     adapter._fetch_channel_context.assert_not_awaited()
-

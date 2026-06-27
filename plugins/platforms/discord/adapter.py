@@ -7241,12 +7241,25 @@ class DiscordAdapter(BasePlatformAdapter):
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels_raw = os.getenv("DISCORD_NO_THREAD_CHANNELS", "")
             no_thread_channels = {ch.strip() for ch in no_thread_channels_raw.split(",") if ch.strip()}
+            # Free-response controls whether a top-level channel message may be
+            # handled without an @mention. By default, free-response channels
+            # remain inline for chat-style servers; thread-first workspaces can
+            # set DISCORD_THREAD_FREE_RESPONSE_CHANNELS / discord.thread_free_response_channels
+            # ("*" on Austin's VPS) so free-response top-level messages still
+            # move into their own threads.
             skip_thread = bool(channel_keys & no_thread_channels) or (
                 is_free_channel and not is_thread_free_channel
             )
             auto_thread = os.getenv("DISCORD_AUTO_THREAD", "true").lower() in {"true", "1", "yes"}
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
-            if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
+            force_thread_first = is_thread_free_channel
+            should_auto_thread = (
+                auto_thread
+                and not skip_thread
+                and not is_voice_linked_channel
+                and (not is_reply_message or force_thread_first)
+            )
+            if should_auto_thread:
                 thread = await self._auto_create_thread(message)
                 if thread:
                     parent_channel_id = str(message.channel.id)
