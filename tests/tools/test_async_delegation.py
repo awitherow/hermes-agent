@@ -130,7 +130,7 @@ def test_completion_event_lands_on_shared_queue_with_session_key():
         goal="compute X", context="some context", toolsets=["web", "file"],
         role="leaf", model="test-model", session_key="agent:main:cli:dm:local",
         parent_session_id="20260703_parent_sid",
-        runner=runner, max_async_children=3,
+        message_id="discord-msg-123", runner=runner, max_async_children=3,
     )
     assert res["status"] == "dispatched"
 
@@ -140,7 +140,27 @@ def test_completion_event_lands_on_shared_queue_with_session_key():
     assert evt["summary"] == "the result"
     assert evt["session_key"] == "agent:main:cli:dm:local"
     assert evt["parent_session_id"] == "20260703_parent_sid"
+    assert evt["message_id"] == "discord-msg-123"
     assert evt["delegation_id"] == res["delegation_id"]
+
+
+def test_batch_completion_event_preserves_reply_anchor():
+    def runner():
+        return {
+            "results": [{"status": "completed", "summary": "done"}],
+            "total_duration_seconds": 1.0,
+        }
+
+    res = ad.dispatch_async_delegation_batch(
+        goals=["check it"], context=None, toolsets=None, role="leaf", model="m",
+        session_key="agent:main:discord:thread:123:123",
+        message_id="discord-msg-456", runner=runner, max_async_children=3,
+    )
+    assert res["status"] == "dispatched"
+
+    evt = _drain_one()
+    assert evt is not None
+    assert evt["message_id"] == "discord-msg-456"
 
 
 def test_rich_reinjection_block_is_self_contained():
@@ -871,5 +891,4 @@ def test_gateway_cli_origin_event_left_unrouted():
     evt = _make_async_evt(session_key="")
     runner._enrich_async_delegation_routing(evt)
     assert "platform" not in evt
-
 
