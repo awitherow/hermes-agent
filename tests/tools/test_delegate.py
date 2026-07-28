@@ -2311,6 +2311,59 @@ class TestDelegateHeartbeat(unittest.TestCase):
             f"got {len(touch_calls)} touches over 0.4s at 0.05s interval",
         )
 
+    def test_heartbeat_counts_streamed_activity_as_progress(self):
+        """Fresh streamed-token activity must keep a synchronous child alive.
+
+        A streaming response does not advance ``api_call_count`` until the
+        response completes and has no ``current_tool``. The child's activity
+        timestamp is therefore the only progress signal during a long model
+        response.
+        """
+        from tools.delegate_tool import _run_single_child
+
+        parent = _make_mock_parent()
+        touch_calls = []
+        parent._touch_activity = lambda desc: touch_calls.append(desc)
+
+        child = MagicMock()
+        activity_tick = [0]
+
+        def activity_summary():
+            activity_tick[0] += 1
+            return {
+                "current_tool": None,
+                "api_call_count": 0,
+                "max_iterations": 50,
+                "last_activity_desc": "receiving stream response",
+                "last_activity_ts": float(activity_tick[0]),
+            }
+
+        child.get_activity_summary.side_effect = activity_summary
+
+        def slow_streaming_run(**kwargs):
+            time.sleep(0.4)
+            return {"final_response": "done", "completed": True, "api_calls": 1}
+
+        child.run_conversation.side_effect = slow_streaming_run
+
+        with (
+            patch("tools.delegate_tool._HEARTBEAT_INTERVAL", 0.05),
+            patch("tools.delegate_tool._HEARTBEAT_STALE_CYCLES_IDLE", 2),
+            patch("tools.delegate_tool._HEARTBEAT_STALE_CYCLES_IN_TOOL", 40),
+        ):
+            _run_single_child(
+                task_index=0,
+                goal="Test long streamed response",
+                child=child,
+                parent_agent=parent,
+            )
+
+        self.assertGreater(
+            len(touch_calls),
+            2,
+            "Heartbeat stopped even though streamed activity kept advancing",
+        )
+
 
 
 class TestDelegationReasoningEffort(unittest.TestCase):

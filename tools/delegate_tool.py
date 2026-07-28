@@ -1832,11 +1832,14 @@ def _run_single_child(
     # Without this, the parent's _last_activity_ts freezes when delegate_task
     # starts and the gateway eventually kills the agent for "no activity".
     _heartbeat_stop = threading.Event()
-    # Stale detection: track the child's (tool, iteration) pair across
-    # heartbeat cycles. If neither advances, count the cycle as stale.
+    # Stale detection: track the child's (tool, iteration, activity timestamp)
+    # across heartbeat cycles. Streamed model tokens update last_activity_ts
+    # before api_call_count advances, so ignoring that signal falsely marks a
+    # long streaming response as stale.
     # Different thresholds for idle vs in-tool (see _HEARTBEAT_STALE_CYCLES_*).
     _last_seen_iter = [0]
     _last_seen_tool = [None]  # type: list
+    _last_seen_activity_ts = [None]  # type: list
     _stale_count = [0]
 
     def _heartbeat_loop():
@@ -1853,18 +1856,25 @@ def _run_single_child(
                 child_tool = child_summary.get("current_tool")
                 child_iter = child_summary.get("api_call_count", 0)
                 child_max = child_summary.get("max_iterations", 0)
+                child_activity_ts = child_summary.get("last_activity_ts")
 
-                # Stale detection: count cycles where neither the iteration
-                # count nor the current_tool advances. A child running a
-                # legitimately long-running tool (terminal command, web
-                # fetch) keeps current_tool set but doesn't advance
-                # api_call_count — we don't want that to look stale at the
-                # idle threshold.
+                # Stale detection: count cycles where the iteration, current
+                # tool, and activity timestamp are all unchanged. A child
+                # receiving a long streamed response keeps current_tool empty
+                # and does not advance api_call_count until the response ends,
+                # but _touch_activity updates last_activity_ts for each chunk.
+                # A child running a legitimately long tool keeps current_tool
+                # set and uses the separate, higher in-tool threshold.
                 iter_advanced = child_iter > _last_seen_iter[0]
                 tool_changed = child_tool != _last_seen_tool[0]
-                if iter_advanced or tool_changed:
+                activity_changed = (
+                    child_activity_ts is not None
+                    and child_activity_ts != _last_seen_activity_ts[0]
+                )
+                if iter_advanced or tool_changed or activity_changed:
                     _last_seen_iter[0] = child_iter
                     _last_seen_tool[0] = child_tool
+                    _last_seen_activity_ts[0] = child_activity_ts
                     _stale_count[0] = 0
                 else:
                     _stale_count[0] += 1
