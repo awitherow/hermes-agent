@@ -143,6 +143,38 @@ def test_completion_event_lands_on_shared_queue_with_session_key():
     assert evt["delegation_id"] == res["delegation_id"]
 
 
+def test_completion_event_preserves_platform_reply_anchor(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    res = ad.dispatch_async_delegation(
+        goal="reply in place", context=None, toolsets=None, role="leaf", model="m",
+        session_key="discord-thread", message_id="discord-message-42",
+        runner=lambda: {"status": "completed", "summary": "done"},
+    )
+
+    evt = _drain_for(res["delegation_id"])
+    assert evt is not None
+    assert evt["message_id"] == "discord-message-42"
+    assert ad.get_durable_delegation(res["delegation_id"])["message_id"] == "discord-message-42"
+
+
+def test_batch_completion_event_preserves_platform_reply_anchor():
+    res = ad.dispatch_async_delegation_batch(
+        goals=["one", "two"], context=None, toolsets=None, role="leaf", model="m",
+        session_key="discord-thread", message_id="discord-message-84",
+        runner=lambda: {
+            "status": "completed",
+            "results": [
+                {"status": "completed", "summary": "one"},
+                {"status": "completed", "summary": "two"},
+            ],
+        },
+    )
+
+    evt = _drain_for(res["delegation_id"])
+    assert evt is not None
+    assert evt["message_id"] == "discord-message-84"
+
+
 def test_rich_reinjection_block_is_self_contained():
     def runner():
         return {"status": "completed", "summary": "The answer is 42.",
@@ -1453,4 +1485,3 @@ def test_gateway_cli_origin_event_left_unrouted():
     evt = _make_async_evt(session_key="")
     runner._enrich_async_delegation_routing(evt)
     assert "platform" not in evt
-
